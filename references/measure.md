@@ -29,9 +29,18 @@
 
 先确认分子分母（异构/同构，或完整 PD/同组网纯 P）、输出长度、实测缓存命中、在途并发和窗口。闭环下可用平均在途数 / 平均 E2E 秒近似核对 QPS。输出从 1 增到 1024 会延长并发槽位占用；缓存命中从 90% 降到 87% 会增加未命中 token。分别检查 P 排队/prefill、KV 交付、D 排队/decode 和代理时间。P 端命中不能证明 D 已收到 KV。缺少阶段证据时写明未决原因。
 
-性能基线关闭 profiling。需要算子分析时另开同负载采集轮，按用户指定的 torch profiler 配置，在目标窗口通过 `/start_profile`、`/stop_profile` 触发，核实 P/D、rank、起止时间、产物可在 MindStudio 打开。按轮单独存入用户指定目录（历史为 `D:\profilerData`）。链路系统采样、整卡 HBM/LLC 计数和算子 trace 各自说明采集范围。多 rank 有重叠，算子时长求和不能当作端到端关键路径；旧模型或异常尖峰不能证明当前模型的某算子带宽饱和。
+性能基线关闭 profiling。需要算子分析时另开同负载采集轮，使用 torch profiler 时，在目标窗口通过 `/start_profile`、`/stop_profile` 触发，核实 P/D、rank、起止时间、产物可在 MindStudio 打开。按轮单独存入用户指定目录（历史为 `D:\profilerData`）。链路系统采样、整卡 HBM/LLC 计数和算子 trace 各自说明采集范围。多 rank 有重叠，算子时长求和不能当作端到端关键路径；旧模型或异常尖峰不能证明当前模型的某算子带宽饱和。
 
 验证模型是否进入某个算子分支时，把加载 `sitecustomize.py`、`sys.monitoring` 或 Python 行级回调的服务作为诊断实例。记录命中的 rank 和输入形状后，从启动环境移除探针，重启被观测的服务并按相同负载预热，再测正式 QPS 和 TTFT。仅停止打印或只记录首个命中，仍应通过无探针复测核对开销。
+
+## msprof 动态附加采集
+
+用户说“msprof 采集”时，默认在真实服务的稳态负载下动态附加目标 worker。沿用本次 P/D 角色、负载和目标并发；单独跑诊断轮。此路径直接通过 msprof 控制采集，无需为此修改服务源码或启用 HTTP profiler。
+
+1. 在能看到目标进程并有采集权限的 PID 命名空间内确认 worker PID、rank、Device、服务端口的对应关系。多机分别核对；服务重启后重新取 PID。用新的输出目录，记录实际命令。
+2. 预热后启动正式负载，从各目标端口的 metrics 持续核实实际运行请求数。等目标 rank 同时进入约定的稳态窗口。各端口如果暴露重复的全局指标，要按实例或 rank 去重。卡数、并发、端口和 PID 按现场填写。
+3. 在采集终端运行 `msprof --dynamic=on --pid="$WORKER_PIDS" --output="$OUT" --task-time=l1 --ascendcl=on --runtime-api=on --ai-core=off`（PID 用英文逗号分隔）。在交互提示符输入 `start`，确认所有目标 PID 启动成功后默认保持约 1 秒，或按用户指定时长；输入 `stop`，核对各 PID 停止成功，再输入 `quit`。未全部成功时记录缺失 rank，停止已启动的采集。记录实际起止、确认时间及窗口内负载。此配置用于系统时间线；需要 AI Core 硬件计数时另核对本机支持的指标并调整配置。
+4. 按 PID/rank/Device 核查各 `PROF_*` 的解析结果，检查 `op_summary` 有 kernel、起止时间覆盖预期、多卡窗口重叠。交付可导入 MindStudio 的共同父目录、每卡明细和采集日志。分别报告控制窗口、实际 kernel 跨度和整轮压测指标；吞吐的 token 数和耗时须来自同一窗口。
 
 ## 多卡 profiling 交付与验收
 
